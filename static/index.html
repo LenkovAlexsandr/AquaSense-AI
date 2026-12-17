@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="ru">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ГИС-аналитика: Сегментация открытой воды (Sentinel-2)</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+
+<body>
+    <header class="topbar">
+        <div class="brand">
+            <span class="logo-dot"></span>
+            <div>
+                <h1>AquaSense AI — Мониторинг водных объектов</h1>
+                <p>Семантическая сегментация U-Net (ResNet-18) и спектральный анализ NDWI</p>
+            </div>
+        </div>
+        <div class="meta-badge" id="crsBadge">Система координат: ожидание файла...</div>
+    </header>
+
+    <main class="container">
+        <!-- Панель загрузки и параметров -->
+        <section class="card control-panel">
+            <div class="upload-zone" id="dropZone">
+                <input type="file" id="fileInput" accept=".tif,.tiff" hidden>
+                <div class="upload-icon">🛰️</div>
+                <div class="upload-text">
+                    <strong>Перетащите спутниковый снимок (.tif / GeoTIFF) сюда</strong>
+                    <span>или нажмите для выбора файла из папки проекта</span>
+                </div>
+                <span class="file-name" id="fileNameDisplay">Файл не выбран</span>
+            </div>
+
+            <div class="params-grid">
+                <div class="param-item">
+                    <label for="modelThresh">
+                        Порог вероятности U-Net: <strong id="modelThreshVal">0.50</strong>
+                    </label>
+                    <input type="range" id="modelThresh" min="0.10" max="0.90" step="0.05" value="0.50">
+                </div>
+
+                <div class="param-item">
+                    <label for="ndwiThresh">
+                        Порог индекса NDWI: <strong id="ndwiThreshVal">0.05</strong>
+                    </label>
+                    <input type="range" id="ndwiThresh" min="-0.30" max="0.50" step="0.05" value="0.05">
+                </div>
+
+                <div class="param-item">
+                    <label for="minArea">
+                        Фильтр шума (мин. площадь, м²): <strong id="minAreaVal">2000</strong>
+                    </label>
+                    <input type="range" id="minArea" min="0" max="10000" step="500" value="2000">
+                </div>
+
+                <button id="runBtn" class="btn-primary" disabled>Запустить анализ снимка</button>
+            </div>
+        </section>
+
+        <!-- Сводные KPI карточки -->
+        <section class="kpi-grid" id="kpiSection" style="display: none;">
+            <div class="kpi-card">
+                <span class="kpi-title">Площадь воды (Модель U-Net)</span>
+                <span class="kpi-value accent-blue" id="kpiModelArea">0 га</span>
+                <span class="kpi-sub" id="kpiCleanPx">после очистки контуров</span>
+            </div>
+            <div class="kpi-card">
+                <span class="kpi-title">Площадь воды (Порог NDWI)</span>
+                <span class="kpi-value accent-teal" id="kpiNdwiArea">0 га</span>
+                <span class="kpi-sub">базовый спектральный индекс</span>
+            </div>
+            <div class="kpi-card">
+                <span class="kpi-title">Согласие U-Net и NDWI (IoU)</span>
+                <span class="kpi-value accent-green" id="kpiAgreement">0.00</span>
+                <span class="kpi-sub">по всей сцене</span>
+            </div>
+            <div class="kpi-card">
+                <span class="kpi-title">Разрешение и каналы</span>
+                <span class="kpi-value" id="kpiDims">0 × 0</span>
+                <span class="kpi-sub" id="kpiChannels">6 каналов Sentinel-2</span>
+            </div>
+        </section>
+
+        <!-- Блок 1: Визуализация маски воды -->
+        <section class="card" id="visualSection" style="display: none;">
+            <div class="section-header">
+                <h2>1. Маска открытой воды и карта расхождений</h2>
+                <div class="legend">
+                    <span><i class="dot green"></i> Совпадение U-Net и NDWI</span>
+                    <span><i class="dot blue"></i> Только модель U-Net</span>
+                    <span><i class="dot orange"></i> Только порог NDWI (тени/мелководье)</span>
+                </div>
+            </div>
+
+            <div class="images-grid">
+                <figure class="img-box">
+                    <img id="imgRgb" alt="RGB снимок">
+                    <figcaption>Исходный снимок (синтез RGB)</figcaption>
+                </figure>
+                <figure class="img-box">
+                    <img id="imgOverlay" alt="Наложение U-Net">
+                    <figcaption>Выделение водного зеркала (Модель U-Net)</figcaption>
+                </figure>
+                <figure class="img-box">
+                    <img id="imgPureMask" alt="Бинарная маска">
+                    <figcaption>Итоговая бинарная маска (0 — суша, 1 — вода)</figcaption>
+                </figure>
+                <figure class="img-box">
+                    <img id="imgDiff" alt="Карта расхождений">
+                    <figcaption>Пространственное сравнение U-Net vs NDWI</figcaption>
+                </figure>
+            </div>
+        </section>
+
+        <!-- Блок 2: Площадь по зонам -->
+        <section class="card" id="zonesSection" style="display: none;">
+            <div class="section-header">
+                <h2>2. Расчёт площади водного зеркала по территориальным зонам</h2>
+                <span class="badge-info">Оверлей в метрической проекции (с фильтрацией шума &lt; порога)</span>
+            </div>
+            <div class="table-wrapper">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Территориальная зона</th>
+                            <th>Общая площадь зоны (га)</th>
+                            <th>Площадь воды U-Net (га)</th>
+                            <th>Площадь воды NDWI (га)</th>
+                            <th>Разница U-Net − NDWI (га)</th>
+                            <th>Доля воды в зоне (%)</th>
+                        </tr>
+                    </thead>
+                    <tbody id="zonesTableBody"></tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Блок 3: Сравнение порога NDWI и модели на контрольных участках -->
+        <section class="card" id="comparisonSection" style="display: none;">
+            <div class="section-header">
+                <h2>3. Сравнение порога NDWI и модели U-Net на контрольных участках</h2>
+                <span class="badge-info">Оценка устойчивости на береговой кромке, в тенях и на мелководье</span>
+            </div>
+            <div class="table-wrapper">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Контрольный участок</th>
+                            <th>Согласие IoU</th>
+                            <th>Согласие Dice (F1)</th>
+                            <th>Площадь U-Net (га)</th>
+                            <th>Площадь NDWI (га)</th>
+                            <th>Только U-Net (га)</th>
+                            <th>Только NDWI (га)</th>
+                        </tr>
+                    </thead>
+                    <tbody id="comparisonTableBody"></tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+
+    <div class="loader-overlay" id="loader" style="display: none;">
+        <div class="spinner"></div>
+        <p>Выполняется сегментация растра и расчёт метрик по зонам...</p>
+    </div>
+
+    <script>
+        const fileInput = document.getElementById("fileInput");
+        const dropZone = document.getElementById("dropZone");
+        const fileNameDisplay = document.getElementById("fileNameDisplay");
+        const runBtn = document.getElementById("runBtn");
+        const loader = document.getElementById("loader");
+
+        let selectedFile = null;
+
+        // Обновление значений ползунков
+        const bindSlider = (id, valId) => {
+            const el = document.getElementById(id);
+            const valEl = document.getElementById(valId);
+            el.addEventListener("input", () => {
+                valEl.textContent = id === "minArea" ? el.value : parseFloat(el.value).toFixed(2);
+            });
+        };
+        bindSlider("modelThresh", "modelThreshVal");
+        bindSlider("ndwiThresh", "ndwiThreshVal");
+        bindSlider("minArea", "minAreaVal");
+
+        // Drag & Drop и выбор файла
+        dropZone.addEventListener("click", () => fileInput.click());
+        dropZone.addEventListener("dragover", (e) => {
+            e.preventDefault();
+            dropZone.classList.add("dragover");
+        });
+        dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
+        dropZone.addEventListener("drop", (e) => {
+            e.preventDefault();
+            dropZone.classList.remove("dragover");
+            if (e.dataTransfer.files.length) {
+                handleFile(e.dataTransfer.files[0]);
+            }
+        });
+        fileInput.addEventListener("change", () => {
+            if (fileInput.files.length) handleFile(fileInput.files[0]);
+        });
+
+        function handleFile(file) {
+            selectedFile = file;
+            fileNameDisplay.textContent = `Выбран файл: ${file.name} (${(file.size / 1024 / 1024).toFixed(2)} МБ)`;
+            runBtn.disabled = false;
+        }
+
+        runBtn.addEventListener("click", async () => {
+            if (!selectedFile) return;
+            loader.style.display = "flex";
+
+            const formData = new FormData();
+            formData.append("file", selectedFile);
+            formData.append("model_thresh", document.getElementById("modelThresh").value);
+            formData.append("ndwi_thresh", document.getElementById("ndwiThresh").value);
+            formData.append("min_area_m2", document.getElementById("minArea").value);
+
+            try {
+                const response = await fetch("/api/analyze", { method: "POST", body: formData });
+                if (!response.ok) throw new Error("Ошибка обработки файла на сервере");
+                const data = await response.json();
+                renderResults(data);
+            } catch (err) {
+                alert("Ошибка: " + err.message);
+            } finally {
+                loader.style.display = "none";
+            }
+        });
+
+        function renderResults(data) {
+            // Показываем секции
+            ["kpiSection", "visualSection", "zonesSection", "comparisonSection"].forEach(id => {
+                document.getElementById(id).style.display = id === "kpiSection" ? "grid" : "block";
+            });
+
+            // Метаданные и KPI
+            document.getElementById("crsBadge").textContent = `CRS: ${data.meta.crs} | Пиксель: ${data.meta.px_area_m2} м²`;
+            document.getElementById("kpiModelArea").textContent = `${data.meta.total_model_area_ha} га`;
+            document.getElementById("kpiCleanPx").textContent = `${data.meta.clean_water_px.toLocaleString()} px (до очистки: ${data.meta.raw_water_px.toLocaleString()})`;
+            document.getElementById("kpiNdwiArea").textContent = `${data.meta.total_ndwi_area_ha} га`;
+            document.getElementById("kpiDims").textContent = `${data.meta.width} × ${data.meta.height}`;
+            document.getElementById("kpiChannels").textContent = `Каналов: ${data.meta.channels}`;
+
+            const totalComp = data.comparison[data.comparison.length - 1];
+            document.getElementById("kpiAgreement").textContent = totalComp.iou_agreement.toFixed(4);
+
+            // Изображения
+            document.getElementById("imgRgb").src = data.images.rgb;
+            document.getElementById("imgOverlay").src = data.images.overlay_model;
+            document.getElementById("imgPureMask").src = data.images.pure_mask;
+            document.getElementById("imgDiff").src = data.images.diff_map;
+
+            // Таблица 1: Площадь по зонам
+            const zonesBody = document.getElementById("zonesTableBody");
+            zonesBody.innerHTML = data.zones.map(z => `
+                <tr>
+                    <td><strong>${z.zone}</strong></td>
+                    <td>${z.total_area_ha}</td>
+                    <td class="text-blue"><strong>${z.model_area_ha}</strong></td>
+                    <td>${z.ndwi_area_ha}</td>
+                    <td>${z.diff_ha > 0 ? "+" + z.diff_ha : z.diff_ha}</td>
+                    <td>
+                        <div class="bar-cell">
+                            <span>${z.water_share_pct}%</span>
+                            <div class="bar-bg"><div class="bar-fill" style="width: ${Math.min(100, z.water_share_pct)}%"></div></div>
+                        </div>
+                    </td>
+                </tr>
+            `).join("");
+
+            // Таблица 2: Сравнение на контрольных участках
+            const compBody = document.getElementById("comparisonTableBody");
+            compBody.innerHTML = data.comparison.map((c, idx) => `
+                <tr class="${idx === data.comparison.length - 1 ? 'row-highlight' : ''}">
+                    <td><strong>${c.patch_name}</strong></td>
+                    <td><strong>${c.iou_agreement.toFixed(4)}</strong></td>
+                    <td>${c.dice_agreement.toFixed(4)}</td>
+                    <td class="text-blue">${c.model_area_ha}</td>
+                    <td>${c.ndwi_area_ha}</td>
+                    <td>${c.only_model_ha}</td>
+                    <td>${c.only_ndwi_ha}</td>
+                </tr>
+            `).join("");
+        }
+    </script>
+</body>
+
+</html>

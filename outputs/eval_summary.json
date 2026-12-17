@@ -1,0 +1,18 @@
+{
+    "total_images": 31,
+    "threshold": 0.5,
+    "global_metrics": {
+        "water_iou": 0.963,
+        "water_dice": 0.98115,
+        "precision": 0.97756,
+        "recall": 0.98477,
+        "pixel_accuracy": 0.99225
+    },
+    "mean_image_iou": 0.9271,
+    "confusion_matrix_pixels": {
+        "TP_water": 5478718,
+        "FP_false_water": 125740,
+        "FN_missed_water": 84751,
+        "TN_background": 21483007
+    }
+}
